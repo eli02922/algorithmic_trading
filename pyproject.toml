@@ -1,0 +1,9 @@
+[project]
+name = "paper-trading-research-agent"
+version = "0.1.0"
+description = "Historical strategy research and paper backtesting; no live orders."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

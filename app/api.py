@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Literal
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from pandas import DataFrame
+
+from app.backtesting import backtest
+from app.config import get_settings
+from app.database import create_tables, recent_backtests, save_backtest
+from app.market_data import (
+    MAX_CSV_BYTES,
+    MarketDataError,
+    fetch_daily_bars,
+    parse_daily_bars_csv,
+)
+from app.strategies import latest_signal
+
+StrategyName = Literal["ema_crossover", "rsi", "macd", "combined"]
+HistoryPeriod = Literal["6mo", "1y", "2y", "5y", "10y"]
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    create_tables()
+    yield
+
+
+app = FastAPI(
+    title="Paper Trading Research API",
+    description="Market analysis and historical simulation only. This service cannot place live orders.",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+
+@app.get("/health")
+def health() -> dict[str, str | bool]:
+    return {"status": "ok", "paper_trading_only": True, "live_orders_enabled": False}
+
+
+@app.get("/config")
+def config() -> dict[str, object]:
+    settings = get_settings()
+    return {
+        "mode": "paper",
+        "live_orders_enabled": False,
+        "starting_capital": settings.starting_capital,
+        "risk_per_trade": settings.risk_per_trade,
+        "daily_loss_limit": settings.daily_loss_limit,
+        "max_open_positions": settings.max_open_positions,
+        "fee_rate_assumption": settings.fee_rate,
+        "slippage_rate_assumption": settings.slippage_rate,
+    }
+
+
+@app.get("/signal/{symbol}")
+def signal(
+    symbol: str,
+    strategy: StrategyName = Query(default="combined"),
+    period: HistoryPeriod = Query(default="2y"),
+) -> dict[str, object]:
+    try:
+        bars = fetch_daily_bars(symbol, period)
+        return latest_signal(bars, symbol.upper(), strategy).__dict__
+    except MarketDataError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/backtests/{symbol}/{strategy}")
+def run_backtest(
+    symbol: str,
+    strategy: str,
+    period: HistoryPeriod = Query(default="2y"),
+) -> dict[str, object]:
+    try:
+        bars = fetch_daily_bars(symbol, period)
+        result = backtest(bars, symbol.upper(), strategy)
+    except MarketDataError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    response = result.to_dict()
+    response["run_id"] = save_backtest(response)
+    return response
+
+
+async def _uploaded_daily_bars(file: UploadFile) -> DataFrame:
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=415, detail="Upload a .csv file.")
+    content = await file.read(MAX_CSV_BYTES + 1)
+    await file.close()
+    if len(content) > MAX_CSV_BYTES:
+        raise HTTPException(status_code=413, detail="CSV files must be no larger than 10 MB.")
+    try:
+        return parse_daily_bars_csv(content)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/csv/{symbol}/signal")
+async def signal_from_csv(
+    symbol: str,
+    strategy: StrategyName = Query(default="combined"),
+    file: UploadFile = File(..., description="Daily OHLCV CSV with the documented column names."),
+) -> dict[str, object]:
+    bars = await _uploaded_daily_bars(file)
+    try:
+        return latest_signal(bars, symbol.upper(), strategy).__dict__
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/csv/{symbol}/backtests/{strategy}")
+async def backtest_from_csv(
+    symbol: str,
+    strategy: StrategyName,
+    file: UploadFile = File(..., description="Daily OHLCV CSV with the documented column names."),
+) -> dict[str, object]:
+    bars = await _uploaded_daily_bars(file)
+    try:
+        result = backtest(bars, symbol.upper(), strategy)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    response = result.to_dict()
+    response["run_id"] = save_backtest(response)
+    return response
+
+
+@app.get("/backtests")
+def backtest_history(limit: int = Query(default=20, ge=1, le=100)) -> list[dict[str, object]]:
+    return [
+        {
+            "id": run.id,
+            "symbol": run.symbol,
+            "strategy": run.strategy,
+            "starting_capital": run.starting_capital,
+            "ending_equity": run.ending_equity,
+            "total_return_pct": run.total_return_pct,
+            "max_drawdown_pct": run.max_drawdown_pct,
+            "total_fees": run.total_fees,
+            "created_at": run.created_at.isoformat(),
+        }
+        for run in recent_backtests(limit)
+    ]
