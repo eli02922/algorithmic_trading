@@ -206,18 +206,3 @@ docker run --rm -p 127.0.0.1:8000:8000 -v paper-trading-data:/data `
   automated position exits, or a broker adapter/order state machine. Paper order records
   do not represent real holdings. The account API's portfolio valuation uses entry prices,
   not current market marks.
-
-## Next phases
-
-1. Keep the system paper-only: COL's PHP 25,000 activation minimum exceeds the stated
-   PHP 1,000-5,000 live-capital cap, and no public retail trading API was verified.
-2. Verify COL's current fees and Maya funding/withdrawal details directly before manually
-   opening or funding any account; use market data licensed for the intended purpose.
-3. Exercise the paper workflow with permitted PSE daily bars and compare its
-   simulated closes against manually checked data.
-4. Only after written API access is confirmed and the user explicitly revises the capital
-   limit, consider a separate broker-adapter phase that remains disabled by default.
-
-Never automate Maya's consumer application. Maya business payment APIs are not a personal
-brokerage funding integration. All funding and withdrawals must be initiated manually and
-confirmed by the account holder.
