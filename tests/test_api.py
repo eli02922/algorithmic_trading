@@ -87,11 +87,52 @@ def test_yahoo_backtest_endpoint_records_quote_currency(monkeypatch) -> None:
     )
 
     with TestClient(app) as client:
-        response = client.post("/backtests/AAPL/combined?currency=USD")
+        response = client.post(
+            "/backtests/AAPL/combined?currency=USD&starting_capital=25000"
+        )
 
     assert response.status_code == 200
     assert response.json()["currency"] == "USD"
     assert response.json()["fee_schedule"] == "GENERIC"
+    assert response.json()["starting_capital"] == 25000
+
+
+def test_yahoo_history_endpoint_returns_cached_daily_bars(monkeypatch) -> None:
+    monkeypatch.setattr(
+        api_module,
+        "load_yahoo_daily_bars",
+        lambda symbol, period, settings: parse_daily_bars_csv(make_csv()),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/market-data/yahoo/AAPL?period=1y")
+
+    assert response.status_code == 200
+    assert response.json()["symbol"] == "AAPL"
+    assert len(response.json()["bars"]) == 60
+    assert response.json()["bars"][0]["close"] == 101
+
+
+def test_yahoo_strategy_comparison_accepts_capital_setting(monkeypatch) -> None:
+    monkeypatch.setattr(
+        api_module,
+        "load_yahoo_daily_bars",
+        lambda symbol, period, settings: parse_daily_bars_csv(make_csv()),
+    )
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/backtests/AAPL/comparison?currency=USD&starting_capital=25000"
+        )
+
+    assert response.status_code == 200
+    assert {row["strategy"] for row in response.json()} == {
+        "ema_crossover",
+        "rsi",
+        "macd",
+        "combined",
+    }
+    assert {row["starting_capital"] for row in response.json()} == {25000}
 
 
 def test_yahoo_status_reports_schedule_and_cache_configuration() -> None:

@@ -1,0 +1,615 @@
+<div class="page-shell">
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="Paper Trading Lab home">
+      <span class="brand-mark">P</span>
+      <span>Paper Trading <strong>Lab</strong></span>
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="#research">Research</a>
+      <a href="#portfolio">Paper portfolio</a>
+      <a href="#history">History</a>
+    </nav>
+    <div class="connection">
+      <span class="status-dot" [class.online]="apiOnline"></span>
+      <span>{{ apiOnline ? 'API connected' : 'API offline' }}</span>
+      <button
+        class="icon-button"
+        type="button"
+        (click)="refreshDashboard()"
+        [disabled]="isRefreshing"
+      >
+        {{ isRefreshing ? 'Refreshing…' : 'Refresh' }}
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">RESEARCH WORKSPACE · SIMULATED TRADING ONLY</p>
+        <h1>Make decisions with a process,<br /><span>not a prediction.</span></h1>
+        <p class="hero-copy">
+          Review historical market data, compare indicator strategies, and manage paper orders. This
+          dashboard cannot place live trades or move money.
+        </p>
+      </div>
+      <div class="hero-status">
+        <span class="status-label">TRADING MODE</span>
+        <strong><span class="mode-dot"></span> Paper only</strong>
+        <span>Live orders disabled</span>
+      </div>
+    </section>
+
+    @if (dashboardError) {
+      <div class="alert alert-error" role="alert">
+        <strong>Dashboard connection problem</strong>
+        <span>{{ dashboardError }}</span>
+      </div>
+    }
+
+    @if (config && yahooStatus) {
+      <section class="scheduler-strip" aria-label="Yahoo background data schedule">
+        <div class="scheduler-icon" aria-hidden="true">↻</div>
+        <div>
+          <strong>Yahoo daily data updater</strong>
+          <p>
+            {{ yahooStatus.incremental_schedule }} · Full refresh
+            {{ yahooStatus.full_refresh_schedule }}
+          </p>
+        </div>
+        <div class="scheduler-detail">
+          <span>WATCHLIST</span>
+          <strong>{{ yahooStatus.symbols.join(', ') || 'No symbols configured' }}</strong>
+        </div>
+        <div class="scheduler-detail">
+          <span>LATEST SAVED BAR</span>
+          <strong>{{ yahooStatus.data[0]?.latest_bar_date ?? 'No bars yet' }}</strong>
+        </div>
+      </section>
+    }
+
+    @if (account; as paperAccount) {
+      <section class="metric-grid" aria-label="Paper account summary">
+        <article class="metric-card">
+          <span class="metric-label">Available paper cash</span>
+          <strong>{{ money(paperAccount.available_cash, paperAccount.currency) }}</strong>
+          <span class="metric-note"
+            >Starting budget {{ money(paperAccount.starting_capital, paperAccount.currency) }}</span
+          >
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Portfolio value</span>
+          <strong>{{
+            money(paperAccount.portfolio_value_at_entry_prices, paperAccount.currency)
+          }}</strong>
+          <span class="metric-note">Open positions valued at entry prices</span>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Realized paper P/L</span>
+          <strong
+            [class.positive]="paperAccount.realized_pnl > 0"
+            [class.negative]="paperAccount.realized_pnl < 0"
+          >
+            {{ money(paperAccount.realized_pnl, paperAccount.currency) }}
+          </strong>
+          <span class="metric-note">Profits are not automatically reinvested</span>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Open / pending</span>
+          <strong
+            >{{ paperAccount.open_positions.length }}
+            <small>/ {{ paperAccount.pending_approvals }}</small></strong
+          >
+          <span class="metric-note"
+            >Maximum {{ config?.max_open_positions ?? 2 }} active positions</span
+          >
+        </article>
+      </section>
+    }
+
+    @if (account?.daily_loss_limit_reached) {
+      <div class="alert alert-error" role="alert">
+        The daily realized-loss limit has been reached. New paper orders are disabled.
+      </div>
+    }
+
+    <section id="research" class="research-grid">
+      <article class="panel research-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">01 · MARKET RESEARCH</p>
+            <h2>Analyze a market</h2>
+          </div>
+          <span class="paper-tag">HISTORICAL DATA</span>
+        </div>
+
+        <form (ngSubmit)="analyze()">
+          <div class="form-grid">
+            <label>
+              <span>Market data source</span>
+              <select name="market" [(ngModel)]="market">
+                <option value="yahoo">Yahoo Finance · daily history</option>
+                <option value="pse">Philippine stocks · upload CSV</option>
+              </select>
+            </label>
+            <label>
+              <span>Ticker or symbol</span>
+              <input
+                name="symbol"
+                [(ngModel)]="symbol"
+                placeholder="e.g. AAPL or BDO"
+                autocomplete="off"
+                required
+              />
+            </label>
+            @if (market === 'yahoo') {
+              <label>
+                <span>Quote currency</span>
+                <select name="currency" [(ngModel)]="currency">
+                  @for (option of currencies; track option) {
+                    <option [value]="option">{{ option }}</option>
+                  }
+                </select>
+              </label>
+            } @else {
+              <label class="file-field">
+                <span>Daily OHLCV CSV</span>
+                <input type="file" accept=".csv,text/csv" (change)="onFileSelected($event)" />
+                <small>{{ selectedFile?.name ?? 'date, open, high, low, close, volume' }}</small>
+              </label>
+            }
+            <label>
+              <span>History window</span>
+              <select name="period" [(ngModel)]="period">
+                @for (option of periods; track option) {
+                  <option [value]="option">{{ option }}</option>
+                }
+              </select>
+            </label>
+            <label>
+              <span>Strategy</span>
+              <select name="strategy" [(ngModel)]="strategy">
+                @for (option of strategies; track option) {
+                  <option [value]="option">{{ readableStrategy(option) }}</option>
+                }
+              </select>
+            </label>
+            <label>
+              <span>Starting capital</span>
+              <input
+                name="capital"
+                type="number"
+                min="1"
+                step="100"
+                [(ngModel)]="startingCapital"
+                required
+              />
+            </label>
+          </div>
+          <div class="form-footer">
+            <p>
+              {{
+                market === 'yahoo'
+                  ? 'Yahoo bars are cached in SQLite; no API key or broker account is needed.'
+                  : 'Use a CSV you are permitted to use. Expected columns: date, open, high, low, close, volume.'
+              }}
+            </p>
+            <button class="primary-button" type="submit" [disabled]="isAnalyzing">
+              {{ isAnalyzing ? 'Analyzing…' : 'Run analysis' }}
+              @if (!isAnalyzing) {
+                <span aria-hidden="true">↗</span>
+              }
+            </button>
+          </div>
+        </form>
+
+        @if (analysisError) {
+          <div class="inline-error" role="alert">{{ analysisError }}</div>
+        }
+      </article>
+
+      <article class="panel signal-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">02 · LATEST SIGNAL</p>
+            <h2>Signal snapshot</h2>
+          </div>
+          @if (signal) {
+            <span class="signal-pill" [class]="`signal-pill ${signal.action.toLowerCase()}`">
+              {{ signal.action }}
+            </span>
+          } @else {
+            <span class="signal-pill neutral">WAITING</span>
+          }
+        </div>
+
+        @if (signal; as latestSignal) {
+          <div class="quote-row">
+            <div>
+              <span class="metric-label">{{ latestSignal.symbol }} · last daily close</span>
+              <strong class="quote-price">{{
+                money(latestSignal.price, result?.currency ?? currency)
+              }}</strong>
+            </div>
+            <div class="quote-date">
+              <span>BAR TIME</span>
+              <strong>{{ readableDate(latestSignal.timestamp) }}</strong>
+            </div>
+          </div>
+          <div class="levels-grid">
+            <div>
+              <span>Stop-loss</span
+              ><strong>{{ money(latestSignal.stop_loss, result?.currency ?? currency) }}</strong>
+            </div>
+            <div>
+              <span>Take-profit</span
+              ><strong>{{ money(latestSignal.take_profit, result?.currency ?? currency) }}</strong>
+            </div>
+            <div>
+              <span>Planned R:R</span><strong>{{ rewardRisk(latestSignal.risk_reward) }}</strong>
+            </div>
+          </div>
+          <ul class="reasons">
+            @for (reason of latestSignal.reasons; track reason) {
+              <li>{{ reason }}</li>
+            }
+          </ul>
+          @if (market === 'pse' && latestSignal.action === 'BUY') {
+            <div class="proposal-row">
+              <label>
+                <span>Paper shares</span>
+                <input name="quantity" type="number" min="1" step="1" [(ngModel)]="quantity" />
+              </label>
+              <button class="secondary-button" type="button" (click)="proposePaperOrder()">
+                Propose paper order
+              </button>
+            </div>
+          } @else if (market === 'yahoo') {
+            <p class="muted-note">
+              Yahoo research signals cannot enter the PSE/PHP paper-order ledger.
+            </p>
+          }
+        } @else {
+          <div class="empty-state">
+            <span class="empty-icon">⌁</span>
+            <p>Run a market analysis to see the latest completed-bar signal and risk levels.</p>
+          </div>
+        }
+      </article>
+    </section>
+
+    @if (notice) {
+      <div class="alert alert-success" role="status">{{ notice }}</div>
+    }
+    @if (actionError) {
+      <div class="alert alert-error" role="alert">{{ actionError }}</div>
+    }
+
+    @if (result; as backtest) {
+      <section class="results-grid">
+        <article class="panel chart-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">03 · PRICE HISTORY</p>
+              <h2>{{ backtest.symbol }} daily close</h2>
+            </div>
+            @if (yahooHistory?.bars?.length) {
+              <span class="chart-caption"
+                >Last {{ yahooHistory?.bars?.length }} bars · {{ period }}</span
+              >
+            }
+          </div>
+          @if (yahooHistory?.bars?.length) {
+            <div
+              class="chart-wrap"
+              role="img"
+              [attr.aria-label]="backtest.symbol + ' historical daily close chart'"
+            >
+              <svg viewBox="0 0 100 60" preserveAspectRatio="none" aria-hidden="true">
+                <line x1="0" y1="8" x2="100" y2="8"></line>
+                <line x1="0" y1="30" x2="100" y2="30"></line>
+                <line x1="0" y1="52" x2="100" y2="52"></line>
+                <polyline [attr.points]="chartPoints"></polyline>
+              </svg>
+            </div>
+            <div class="chart-axis">
+              <span>{{ firstBarDate }}</span>
+              <span>{{ lastBarDate }}</span>
+            </div>
+          } @else {
+            <div class="empty-state compact">
+              Price chart is available for Yahoo history. CSV bars remain on your device/API
+              request.
+            </div>
+          }
+        </article>
+
+        <article class="panel result-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">04 · BACKTEST</p>
+              <h2>{{ readableStrategy(backtest.strategy) }}</h2>
+            </div>
+            <span class="paper-tag">SIMULATED</span>
+          </div>
+          <div class="result-stats">
+            <div>
+              <span>Ending equity</span
+              ><strong>{{ money(backtest.ending_equity, backtest.currency) }}</strong>
+            </div>
+            <div>
+              <span>Total return</span
+              ><strong
+                [class.positive]="backtest.total_return_pct >= 0"
+                [class.negative]="backtest.total_return_pct < 0"
+                >{{ percent(backtest.total_return_pct) }}</strong
+              >
+            </div>
+            <div>
+              <span>Max drawdown</span
+              ><strong class="negative">{{ percent(backtest.max_drawdown_pct) }}</strong>
+            </div>
+            <div>
+              <span>Win rate</span><strong>{{ percent(backtest.win_rate_pct) }}</strong>
+            </div>
+            <div>
+              <span>Completed trades</span><strong>{{ backtest.trades }}</strong>
+            </div>
+            <div>
+              <span>Estimated fees</span
+              ><strong>{{ money(backtest.total_fees, backtest.currency) }}</strong>
+            </div>
+          </div>
+          <p class="disclaimer">
+            Historical results are not predictions. Simulated costs and fills may differ from actual
+            market conditions.
+          </p>
+        </article>
+      </section>
+
+      <section class="panel table-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">STRATEGY REVIEW</p>
+            <h2>Compare strategies</h2>
+          </div>
+          <span class="chart-caption">Same ticker, period, and capital assumptions</span>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Strategy</th>
+                <th>Return</th>
+                <th>Drawdown</th>
+                <th>Win rate</th>
+                <th>Trades</th>
+                <th>Fees</th>
+                <th>Ending equity</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of comparison; track row.strategy) {
+                <tr [class.selected-row]="row.strategy === backtest.strategy">
+                  <td>{{ readableStrategy(row.strategy) }}</td>
+                  <td
+                    [class.positive]="row.total_return_pct >= 0"
+                    [class.negative]="row.total_return_pct < 0"
+                  >
+                    {{ percent(row.total_return_pct) }}
+                  </td>
+                  <td>{{ percent(row.max_drawdown_pct) }}</td>
+                  <td>{{ percent(row.win_rate_pct) }}</td>
+                  <td>{{ row.trades }}</td>
+                  <td>{{ money(row.total_fees, row.currency) }}</td>
+                  <td>{{ money(row.ending_equity, row.currency) }}</td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="7" class="table-empty">
+                    Run an analysis to compare strategy results.
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel table-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">TRADE LOG</p>
+            <h2>Simulated completed trades</h2>
+          </div>
+          <span class="chart-caption"
+            >{{ backtest.trades_log.length }} trades · run #{{ backtest.run_id ?? '—' }}</span
+          >
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Entry time</th>
+                <th>Exit time</th>
+                <th>Quantity</th>
+                <th>Entry</th>
+                <th>Exit</th>
+                <th>Net P/L</th>
+                <th>Exit reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (trade of backtest.trades_log; track $index) {
+                <tr>
+                  <td>{{ readableDate(trade.entry_time) }}</td>
+                  <td>{{ readableDate(trade.exit_time) }}</td>
+                  <td>{{ trade.quantity }}</td>
+                  <td>{{ money(trade.entry_price, backtest.currency) }}</td>
+                  <td>{{ money(trade.exit_price, backtest.currency) }}</td>
+                  <td [class.positive]="trade.net_pnl >= 0" [class.negative]="trade.net_pnl < 0">
+                    {{ money(trade.net_pnl, backtest.currency) }}
+                  </td>
+                  <td>{{ trade.exit_reason.replaceAll('_', ' ') }}</td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="7" class="table-empty">No completed trades in this simulation.</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    }
+
+    <section id="portfolio" class="panel table-panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">05 · PAPER EXECUTION</p>
+          <h2>Order approvals & positions</h2>
+        </div>
+        <span class="paper-tag">NO BROKER CONNECTION</span>
+      </div>
+      <p class="section-note">
+        Approving creates a simulated position only. Stops and targets are not monitored
+        automatically; closing requires a manual price entry.
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Strategy</th>
+              <th>Status</th>
+              <th>Qty</th>
+              <th>Entry</th>
+              <th>Stop</th>
+              <th>Target</th>
+              <th>Paper P/L</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (order of orders; track order.id) {
+              <tr>
+                <td>
+                  <strong>{{ order.symbol }}</strong
+                  ><small>#{{ order.id }}</small>
+                </td>
+                <td>{{ readableStrategy(order.strategy) }}</td>
+                <td>
+                  <span
+                    class="order-status"
+                    [class.pending]="order.status === 'PENDING_APPROVAL'"
+                    >{{ order.status.replaceAll('_', ' ') }}</span
+                  >
+                </td>
+                <td>{{ order.quantity }}</td>
+                <td>{{ money(order.entry_price, account?.currency) }}</td>
+                <td>{{ money(order.stop_loss, account?.currency) }}</td>
+                <td>{{ money(order.take_profit, account?.currency) }}</td>
+                <td>{{ money(order.realized_pnl, account?.currency) }}</td>
+                <td class="action-cell">
+                  @if (order.status === 'PENDING_APPROVAL') {
+                    <button
+                      class="text-button approve"
+                      type="button"
+                      (click)="transitionOrder(order, 'approve')"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      class="text-button danger"
+                      type="button"
+                      (click)="transitionOrder(order, 'reject')"
+                    >
+                      Reject
+                    </button>
+                  } @else if (order.status === 'PAPER_OPEN') {
+                    <input
+                      class="exit-price-input"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      [name]="'exit-' + order.id"
+                      [(ngModel)]="closePrices[order.id]"
+                      [attr.aria-label]="'Manual exit price for order ' + order.id"
+                    />
+                    <button class="text-button" type="button" (click)="closeOrder(order)">
+                      Close
+                    </button>
+                  } @else {
+                    <span class="muted-note">—</span>
+                  }
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="9" class="table-empty">
+                  No paper orders yet. Yahoo signals cannot create PSE ledger orders.
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="history" class="panel table-panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">06 · SAVED RUNS</p>
+          <h2>Backtest history</h2>
+        </div>
+        <span class="chart-caption">Stored in local SQLite</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Run</th>
+              <th>Symbol</th>
+              <th>Strategy</th>
+              <th>Currency</th>
+              <th>Return</th>
+              <th>Drawdown</th>
+              <th>Fees</th>
+              <th>Run time</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (run of savedBacktests; track run.id) {
+              <tr>
+                <td>#{{ run.id }}</td>
+                <td>{{ run.symbol }}</td>
+                <td>{{ readableStrategy(run.strategy) }}</td>
+                <td>{{ run.currency ?? '—' }}</td>
+                <td
+                  [class.positive]="run.total_return_pct >= 0"
+                  [class.negative]="run.total_return_pct < 0"
+                >
+                  {{ percent(run.total_return_pct) }}
+                </td>
+                <td>{{ percent(run.max_drawdown_pct) }}</td>
+                <td>{{ money(run.total_fees, run.currency ?? currency) }}</td>
+                <td>{{ readableDate(run.created_at) }}</td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="8" class="table-empty">
+                  Saved backtests will appear here after analysis.
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <span>Paper Trading Lab</span>
+      <span>Historical daily bars only · Not financial advice · No live order execution</span>
+    </footer>
+  </main>
+</div>

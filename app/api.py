@@ -9,8 +9,8 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from pandas import DataFrame
 
-from app.backtesting import backtest
-from app.config import get_settings
+from app.backtesting import backtest, compare_strategies
+from app.config import Settings, get_settings
 from app.database import create_tables, recent_backtests, recent_paper_orders, save_backtest
 from app.market_data import (
     MAX_CSV_BYTES,
@@ -104,15 +104,11 @@ def run_backtest(
     strategy: str,
     period: HistoryPeriod = Query(default="2y"),
     currency: QuoteCurrency = Query(default="USD"),
+    starting_capital: float | None = Query(default=None, gt=0),
 ) -> dict[str, object]:
     try:
         bars = load_yahoo_daily_bars(symbol, period, get_settings())
-        yahoo_settings = replace(
-            get_settings(),
-            market="OTHER",
-            currency=currency,
-            fee_schedule="GENERIC",
-        )
+        yahoo_settings = _yahoo_backtest_settings(currency, starting_capital)
         result = backtest(bars, symbol.upper(), strategy, yahoo_settings)
     except MarketDataError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -124,9 +120,71 @@ def run_backtest(
     return response
 
 
+def _yahoo_backtest_settings(
+    currency: QuoteCurrency,
+    starting_capital: float | None,
+) -> Settings:
+    settings = get_settings()
+    return replace(
+        settings,
+        market="OTHER",
+        currency=currency,
+        fee_schedule="GENERIC",
+        starting_capital=(
+            starting_capital if starting_capital is not None else settings.starting_capital
+        ),
+    )
+
+
 @app.get("/market-data/yahoo/status")
 def yahoo_sync_status() -> dict[str, object]:
     return configured_yahoo_status()
+
+
+@app.get("/market-data/yahoo/{symbol}")
+def yahoo_history(
+    symbol: str,
+    period: HistoryPeriod = Query(default="2y"),
+) -> dict[str, object]:
+    try:
+        bars = load_yahoo_daily_bars(symbol, period, get_settings())
+    except MarketDataError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "symbol": symbol.upper(),
+        "period": period,
+        "bars": [
+            {
+                "date": timestamp.isoformat(),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row["volume"]),
+            }
+            for timestamp, row in bars.iterrows()
+        ],
+    }
+
+
+@app.get("/backtests/{symbol}/comparison")
+def compare_yahoo_strategies(
+    symbol: str,
+    period: HistoryPeriod = Query(default="2y"),
+    currency: QuoteCurrency = Query(default="USD"),
+    starting_capital: float | None = Query(default=None, gt=0),
+) -> list[dict[str, object]]:
+    try:
+        bars = load_yahoo_daily_bars(symbol, period, get_settings())
+        settings = _yahoo_backtest_settings(currency, starting_capital)
+        comparison = compare_strategies(bars, symbol.upper(), settings)
+    except MarketDataError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return comparison.to_dict(orient="records")
 
 
 async def _uploaded_daily_bars(file: UploadFile) -> DataFrame:
@@ -140,6 +198,19 @@ async def _uploaded_daily_bars(file: UploadFile) -> DataFrame:
         return parse_daily_bars_csv(content)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/csv/{symbol}/comparison")
+async def compare_csv_strategies(
+    symbol: str,
+    starting_capital: float | None = Query(default=None, gt=0),
+    file: UploadFile = File(..., description="Daily OHLCV CSV with the documented column names."),
+) -> list[dict[str, object]]:
+    bars = await _uploaded_daily_bars(file)
+    settings = get_settings()
+    if starting_capital is not None:
+        settings = replace(settings, starting_capital=starting_capital)
+    return compare_strategies(bars, symbol.upper(), settings).to_dict(orient="records")
 
 
 @app.post("/csv/{symbol}/signal")
@@ -159,11 +230,15 @@ async def signal_from_csv(
 async def backtest_from_csv(
     symbol: str,
     strategy: StrategyName,
+    starting_capital: float | None = Query(default=None, gt=0),
     file: UploadFile = File(..., description="Daily OHLCV CSV with the documented column names."),
 ) -> dict[str, object]:
     bars = await _uploaded_daily_bars(file)
     try:
-        result = backtest(bars, symbol.upper(), strategy, get_settings())
+        settings = get_settings()
+        if starting_capital is not None:
+            settings = replace(settings, starting_capital=starting_capital)
+        result = backtest(bars, symbol.upper(), strategy, settings)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     response = result.to_dict()

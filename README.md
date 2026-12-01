@@ -24,6 +24,7 @@ I did not verify a public self-service retail API for an individual investor.
 ## Requirements
 
 - Python 3.12+
+- Node.js 24+ and npm for the Angular dashboard
 - A network connection for Yahoo Finance history when using `PAPER_MARKET=OTHER`
 - PowerShell on Windows (commands below use PowerShell syntax)
 
@@ -53,17 +54,29 @@ Run the test suite with:
 python -m pytest
 ```
 
-## Run the dashboard
+## Run the Angular dashboard
+
+```powershell
+cd frontend
+npm install
+npm start
+```
+
+Open `http://localhost:4200`. Start the FastAPI service in a separate terminal as described
+below; the Angular development server proxies API requests to `http://127.0.0.1:8000`.
+Choose Yahoo daily history or upload a PSE OHLCV CSV, set a ticker, strategy, period, and
+starting capital, then select **Run analysis**. The dashboard shows signal levels, strategy
+comparisons, backtest results, saved runs, and the paper-order ledger. Yahoo-mode runs are
+analysis/backtests only because the paper-order ledger is reserved for PSE/PHP. No broker
+account or API key is needed.
+
+Validate the Angular app with `npm run build` and `npm test` from the `frontend` folder.
+
+The prior Streamlit interface remains available as an alternate Python-only UI:
 
 ```powershell
 streamlit run app/dashboard.py
 ```
-
-For a Yahoo demo, choose **Other markets (Yahoo history)**, enter a supported ticker such as
-`AAPL`, select its quote currency (USD for AAPL), choose a history period, and click
-**Analyze and backtest**. The first request fetches and persists bars in SQLite; later requests
-read the local cache. No broker account or API key is needed. Yahoo-mode runs are
-analysis/backtests only because the paper order ledger is reserved for PSE/PHP.
 
 The Yahoo updater runs in the FastAPI process, so keep `uvicorn app.api:app` running for
 scheduled updates. It fetches incremental daily bars Monday-Saturday at 06:00 Asia/Manila,
@@ -147,10 +160,13 @@ Open `http://127.0.0.1:8000/docs` for the API documentation.
 - `GET /config` returns the paper risk settings.
 - `GET /market-data/yahoo/status` reports the configured watchlist, schedules, cache limit,
   and latest stored bar for each scheduled symbol.
+- `GET /market-data/yahoo/{symbol}?period=2y` returns cached Yahoo daily OHLCV history.
 - `GET /signal/{symbol}` computes the latest signal from cached daily bars (fetching the
   initial history when needed).
-- `POST /backtests/{symbol}/{strategy}?currency=USD` uses cached Yahoo daily history and
-  saves a historical simulation. The currency parameter defaults to USD and must match the ticker.
+- `GET /backtests/{symbol}/comparison` compares the four strategies using cached Yahoo bars.
+- `POST /backtests/{symbol}/{strategy}?currency=USD&starting_capital=10000` uses cached
+  Yahoo daily history and saves a historical simulation.
+- `POST /csv/{symbol}/comparison` compares strategies using an uploaded CSV.
 - `POST /csv/{symbol}/signal` computes a signal from a multipart CSV upload.
 - `POST /csv/{symbol}/backtests/{strategy}` runs a paper backtest from a CSV upload.
 - `POST /csv/{symbol}/paper-orders/{strategy}?quantity=...` proposes a deduplicated
@@ -162,8 +178,8 @@ Open `http://127.0.0.1:8000/docs` for the API documentation.
 
 ## Run the API container
 
-The Docker image runs the API only; run the Streamlit dashboard locally using the command
-above. A named volume preserves the SQLite database across container restarts:
+The Docker image runs the API only; run the Angular dashboard locally using the command
+above (or use Streamlit as an alternate). A named volume preserves the SQLite database across container restarts:
 
 ```powershell
 docker build -t paper-trading-agent .
