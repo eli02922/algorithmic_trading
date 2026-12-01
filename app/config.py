@@ -19,6 +19,9 @@ class Settings:
     fee_schedule: str = "COL_FINANCIAL"
     fee_rate: float = 0.001
     slippage_rate: float = 0.0005
+    yahoo_symbols: tuple[str, ...] = ("AAPL",)
+    yahoo_full_refresh_period: str = "2y"
+    yahoo_cache_limit_mb: int = 8
     database_url: str = "sqlite:///./trading_agent.db"
 
     def __post_init__(self) -> None:
@@ -42,6 +45,10 @@ class Settings:
             raise ValueError("PAPER_FEE_RATE must be between zero and one.")
         if not 0 <= self.slippage_rate < 1:
             raise ValueError("PAPER_SLIPPAGE_RATE must be between zero and one.")
+        if self.yahoo_full_refresh_period not in {"6mo", "1y", "2y", "5y", "10y"}:
+            raise ValueError("YAHOO_FULL_REFRESH_PERIOD must be 6mo, 1y, 2y, 5y, or 10y.")
+        if self.yahoo_cache_limit_mb < 1:
+            raise ValueError("YAHOO_CACHE_LIMIT_MB must be at least 1.")
         if not self.database_url:
             raise ValueError("DATABASE_URL cannot be empty.")
 
@@ -57,5 +64,12 @@ def get_settings() -> Settings:
         fee_schedule=os.getenv("PAPER_FEE_SCHEDULE", "COL_FINANCIAL").strip().upper(),
         fee_rate=float(os.getenv("PAPER_FEE_RATE", "0.001")),
         slippage_rate=float(os.getenv("PAPER_SLIPPAGE_RATE", "0.0005")),
+        yahoo_symbols=tuple(
+            symbol.strip().upper()
+            for symbol in os.getenv("YAHOO_SYMBOLS", "AAPL").split(",")
+            if symbol.strip()
+        ),
+        yahoo_full_refresh_period=os.getenv("YAHOO_FULL_REFRESH_PERIOD", "2y").strip(),
+        yahoo_cache_limit_mb=int(os.getenv("YAHOO_CACHE_LIMIT_MB", "8")),
         database_url=os.getenv("DATABASE_URL", "sqlite:///./trading_agent.db"),
     )

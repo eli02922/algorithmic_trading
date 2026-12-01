@@ -82,8 +82,8 @@ def test_pse_csv_backtest_endpoint_returns_a_saved_paper_run() -> None:
 def test_yahoo_backtest_endpoint_records_quote_currency(monkeypatch) -> None:
     monkeypatch.setattr(
         api_module,
-        "fetch_daily_bars",
-        lambda symbol, period: parse_daily_bars_csv(make_csv()),
+        "load_yahoo_daily_bars",
+        lambda symbol, period, settings: parse_daily_bars_csv(make_csv()),
     )
 
     with TestClient(app) as client:
@@ -92,6 +92,18 @@ def test_yahoo_backtest_endpoint_records_quote_currency(monkeypatch) -> None:
     assert response.status_code == 200
     assert response.json()["currency"] == "USD"
     assert response.json()["fee_schedule"] == "GENERIC"
+
+
+def test_yahoo_status_reports_schedule_and_cache_configuration() -> None:
+    with TestClient(app) as client:
+        response = client.get("/market-data/yahoo/status")
+
+    assert response.status_code == 200
+    status = response.json()
+    assert status["symbols"] == ["AAPL"]
+    assert status["dataframe_cache_limit_mb"] == 8
+    assert status["dataframe_cache_limit_is_soft"] is True
+    assert "06:00 Asia/Manila" in status["incremental_schedule"]
 
 
 def test_paper_approval_and_close_endpoints_only_change_simulated_order_state() -> None:

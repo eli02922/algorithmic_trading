@@ -15,7 +15,6 @@ from app.database import create_tables, recent_backtests, recent_paper_orders, s
 from app.market_data import (
     MAX_CSV_BYTES,
     MarketDataError,
-    fetch_daily_bars,
     parse_daily_bars_csv,
 )
 from app.paper_execution import (
@@ -27,6 +26,8 @@ from app.paper_execution import (
     transition_paper_order,
 )
 from app.strategies import latest_signal
+from app.yahoo_scheduler import create_yahoo_scheduler
+from app.yahoo_sync import configured_yahoo_status, load_yahoo_daily_bars
 
 StrategyName = Literal["ema_crossover", "rsi", "macd", "combined"]
 HistoryPeriod = Literal["6mo", "1y", "2y", "5y", "10y"]
@@ -40,7 +41,12 @@ class PaperExitRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     create_tables()
-    yield
+    scheduler = create_yahoo_scheduler()
+    scheduler.start()
+    try:
+        yield
+    finally:
+        scheduler.shutdown(wait=False)
 
 
 app = FastAPI(
@@ -71,6 +77,9 @@ def config() -> dict[str, object]:
             settings.fee_rate if settings.fee_schedule == "GENERIC" else None
         ),
         "slippage_rate_assumption": settings.slippage_rate,
+        "yahoo_symbols": list(settings.yahoo_symbols),
+        "yahoo_full_refresh_period": settings.yahoo_full_refresh_period,
+        "yahoo_dataframe_cache_limit_mb": settings.yahoo_cache_limit_mb,
     }
 
 
@@ -81,7 +90,7 @@ def signal(
     period: HistoryPeriod = Query(default="2y"),
 ) -> dict[str, object]:
     try:
-        bars = fetch_daily_bars(symbol, period)
+        bars = load_yahoo_daily_bars(symbol, period, get_settings())
         return latest_signal(bars, symbol.upper(), strategy).__dict__
     except MarketDataError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -97,7 +106,7 @@ def run_backtest(
     currency: QuoteCurrency = Query(default="USD"),
 ) -> dict[str, object]:
     try:
-        bars = fetch_daily_bars(symbol, period)
+        bars = load_yahoo_daily_bars(symbol, period, get_settings())
         yahoo_settings = replace(
             get_settings(),
             market="OTHER",
@@ -113,6 +122,11 @@ def run_backtest(
     response = result.to_dict()
     response["run_id"] = save_backtest(response)
     return response
+
+
+@app.get("/market-data/yahoo/status")
+def yahoo_sync_status() -> dict[str, object]:
+    return configured_yahoo_status()
 
 
 async def _uploaded_daily_bars(file: UploadFile) -> DataFrame:

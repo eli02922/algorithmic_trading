@@ -38,6 +38,38 @@ def test_yahoo_fetch_requests_adjusted_daily_history(monkeypatch: pytest.MonkeyP
     assert bars["close"].tolist() == [11.0, 12.0]
 
 
+def test_yahoo_fetch_supports_incremental_start_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = pd.DataFrame(
+        {
+            "Open": [10.0],
+            "High": [12.0],
+            "Low": [9.0],
+            "Close": [11.0],
+            "Volume": [100],
+        },
+        index=pd.date_range("2025-01-02", periods=1, freq="D"),
+    )
+
+    class FakeTicker:
+        def __init__(self, symbol: str) -> None:
+            assert symbol == "AAPL"
+
+        def history(self, **kwargs: object) -> pd.DataFrame:
+            assert kwargs == {
+                "interval": "1d",
+                "auto_adjust": True,
+                "start": "2025-01-01",
+            }
+            return response
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(Ticker=FakeTicker))
+
+    bars = fetch_daily_bars("AAPL", start=pd.Timestamp("2025-01-01").date())
+
+    assert len(bars) == 1
+    assert bars["close"].tolist() == [11.0]
+
+
 def test_yahoo_fetch_reports_when_no_history_is_available(monkeypatch: pytest.MonkeyPatch) -> None:
     class EmptyTicker:
         def __init__(self, symbol: str) -> None:

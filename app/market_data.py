@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from io import BytesIO
 
 import pandas as pd
@@ -12,11 +13,16 @@ class MarketDataError(RuntimeError):
     """Raised when the selected market-data source cannot provide usable bars."""
 
 
-def fetch_daily_bars(symbol: str, period: str = "2y") -> pd.DataFrame:
+def fetch_daily_bars(
+    symbol: str,
+    period: str = "2y",
+    *,
+    start: date | datetime | None = None,
+) -> pd.DataFrame:
     if not symbol.strip():
         raise ValueError("Enter a market symbol.")
     allowed_periods = {"6mo", "1y", "2y", "5y", "10y"}
-    if period not in allowed_periods:
+    if start is None and period not in allowed_periods:
         raise ValueError(f"Period must be one of: {', '.join(sorted(allowed_periods))}.")
 
     try:
@@ -26,7 +32,16 @@ def fetch_daily_bars(symbol: str, period: str = "2y") -> pd.DataFrame:
             "yfinance is not installed. Install the project requirements before requesting market data."
         ) from error
 
-    raw = yf.Ticker(symbol.strip()).history(period=period, interval="1d", auto_adjust=True)
+    history_options: dict[str, object] = {
+        "interval": "1d",
+        "auto_adjust": True,
+    }
+    if start is None:
+        history_options["period"] = period
+    else:
+        history_options["start"] = start.isoformat()
+
+    raw = yf.Ticker(symbol.strip()).history(**history_options)
     if raw.empty:
         raise MarketDataError(f"No daily market data was returned for '{symbol}'.")
 

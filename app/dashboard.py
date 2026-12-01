@@ -9,7 +9,7 @@ import streamlit as st
 from app.backtesting import backtest, compare_strategies
 from app.config import get_settings
 from app.database import create_tables, recent_backtests, recent_paper_orders, save_backtest
-from app.market_data import MarketDataError, fetch_daily_bars, parse_daily_bars_csv
+from app.market_data import MarketDataError, parse_daily_bars_csv
 from app.paper_execution import (
     paper_account_summary,
     propose_paper_order,
@@ -17,6 +17,7 @@ from app.paper_execution import (
     transition_paper_order,
 )
 from app.strategies import STRATEGIES, latest_signal
+from app.yahoo_sync import load_yahoo_daily_bars
 
 st.set_page_config(page_title="Paper Trading Lab", layout="wide")
 st.title("Paper Trading Lab")
@@ -83,8 +84,11 @@ if market == "PH_STOCKS":
     )
 else:
     st.caption(
-        "Historical Yahoo Finance data is fetched when you run the analysis through yfinance "
-        "(an unofficial wrapper, not an official Yahoo API). Data may be delayed or incomplete. "
+        "Yahoo daily bars are stored in SQLite and loaded from the persistent cache. The FastAPI "
+        "service syncs YAHOO_SYMBOLS incrementally at 06:00 Asia/Manila Monday-Saturday and runs "
+        f"a weekly full refresh Saturday at 06:30; tracked symbols: {', '.join(settings.yahoo_symbols) or 'none'}. "
+        f"The in-memory DataFrame cache target is {settings.yahoo_cache_limit_mb} MB (soft limit). "
+        "Yahoo is accessed through yfinance, an unofficial wrapper, and data may be delayed or incomplete. "
         "Other-market fees use the generic PAPER_FEE_RATE assumption."
     )
 st.caption(
@@ -111,7 +115,7 @@ if run_clicked:
         bars = (
             parse_daily_bars_csv(csv_file.getvalue())
             if market == "PH_STOCKS"
-            else fetch_daily_bars(symbol, period)
+            else load_yahoo_daily_bars(symbol, period, settings)
         )
         simulation_settings = replace(
             settings,

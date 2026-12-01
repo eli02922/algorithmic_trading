@@ -43,6 +43,9 @@ Never put broker credentials in this file: no broker integration is implemented.
 `PAPER_FEE_SCHEDULE=COL_FINANCIAL` applies COL Financial's published PSE transaction-fee
 schedule. Slippage remains illustrative and is not an execution quote. For other markets,
 set `PAPER_FEE_SCHEDULE=GENERIC`; `PAPER_FEE_RATE` is then an illustrative placeholder.
+Set `YAHOO_SYMBOLS` to a comma-separated watchlist (default `AAPL`) for scheduled Yahoo
+updates. `YAHOO_FULL_REFRESH_PERIOD` sets the weekly history window, and
+`YAHOO_CACHE_LIMIT_MB` sets the in-memory DataFrame cache target (default 8 MB).
 
 Run the test suite with:
 
@@ -58,9 +61,21 @@ streamlit run app/dashboard.py
 
 For a Yahoo demo, choose **Other markets (Yahoo history)**, enter a supported ticker such as
 `AAPL`, select its quote currency (USD for AAPL), choose a history period, and click
-**Analyze and backtest**. Historical bars are fetched when you run the analysis; no broker
-account or API key is needed. Yahoo-mode runs are analysis/backtests only because the paper
-order ledger is reserved for PSE/PHP.
+**Analyze and backtest**. The first request fetches and persists bars in SQLite; later requests
+read the local cache. No broker account or API key is needed. Yahoo-mode runs are
+analysis/backtests only because the paper order ledger is reserved for PSE/PHP.
+
+The Yahoo updater runs in the FastAPI process, so keep `uvicorn app.api:app` running for
+scheduled updates. It fetches incremental daily bars Monday-Saturday at 06:00 Asia/Manila,
+overlapping the latest stored date by three days to repair recent gaps or adjustments. A
+full history refresh runs Saturdays at 06:30 Asia/Manila and loads the configured period
+(default two years). Both paths upsert into SQLite. The dashboard can still perform the
+initial fetch if no bars are stored, but a dashboard-only process does not run the scheduler.
+The 8 MB setting limits only cached DataFrames, per process; it is a soft cache budget, not
+a cap on total Python or system RAM. The SQLite database is persistent and not limited by
+this setting. Yahoo data access through `yfinance` is unofficial, can be rate-limited, and
+may be delayed or incomplete. Run one API worker: each API process would otherwise start
+its own scheduler.
 
 In PSE mode, enter a PSE symbol and upload a daily CSV with columns
 `date,open,high,low,close,volume` (one row per trading date). Use data exported or
@@ -130,9 +145,12 @@ Open `http://127.0.0.1:8000/docs` for the API documentation.
 
 - `GET /health` reports that live orders are disabled.
 - `GET /config` returns the paper risk settings.
-- `GET /signal/{symbol}` computes the latest completed daily-bar signal.
-- `POST /backtests/{symbol}/{strategy}?currency=USD` fetches Yahoo daily history and saves
-  a historical simulation. The currency parameter defaults to USD and must match the ticker.
+- `GET /market-data/yahoo/status` reports the configured watchlist, schedules, cache limit,
+  and latest stored bar for each scheduled symbol.
+- `GET /signal/{symbol}` computes the latest signal from cached daily bars (fetching the
+  initial history when needed).
+- `POST /backtests/{symbol}/{strategy}?currency=USD` uses cached Yahoo daily history and
+  saves a historical simulation. The currency parameter defaults to USD and must match the ticker.
 - `POST /csv/{symbol}/signal` computes a signal from a multipart CSV upload.
 - `POST /csv/{symbol}/backtests/{strategy}` runs a paper backtest from a CSV upload.
 - `POST /csv/{symbol}/paper-orders/{strategy}?quantity=...` proposes a deduplicated
