@@ -1,8 +1,55 @@
+import sys
+from types import SimpleNamespace
+
 import pandas as pd
 import pytest
 
 from app.indicators import add_indicators
-from app.market_data import parse_daily_bars_csv
+from app.market_data import MarketDataError, fetch_daily_bars, parse_daily_bars_csv
+
+
+def test_yahoo_fetch_requests_adjusted_daily_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = pd.date_range("2025-01-01", periods=2, freq="D")
+    response = pd.DataFrame(
+        {
+            "Open": [10.0, 11.0],
+            "High": [12.0, 13.0],
+            "Low": [9.0, 10.0],
+            "Close": [11.0, 12.0],
+            "Volume": [100, 110],
+        },
+        index=index,
+    )
+
+    class FakeTicker:
+        def __init__(self, symbol: str) -> None:
+            assert symbol == "AAPL"
+
+        def history(self, **kwargs: object) -> pd.DataFrame:
+            assert kwargs == {"period": "1y", "interval": "1d", "auto_adjust": True}
+            return response
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(Ticker=FakeTicker))
+
+    bars = fetch_daily_bars("AAPL", "1y")
+
+    assert list(bars.columns) == ["open", "high", "low", "close", "volume"]
+    assert len(bars) == 2
+    assert bars["close"].tolist() == [11.0, 12.0]
+
+
+def test_yahoo_fetch_reports_when_no_history_is_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    class EmptyTicker:
+        def __init__(self, symbol: str) -> None:
+            self.symbol = symbol
+
+        def history(self, **kwargs: object) -> pd.DataFrame:
+            return pd.DataFrame()
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(Ticker=EmptyTicker))
+
+    with pytest.raises(MarketDataError, match="No daily market data"):
+        fetch_daily_bars("NOTAREALTICKER")
 
 
 def make_csv(rows: int = 60) -> bytes:

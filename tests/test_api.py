@@ -1,7 +1,13 @@
 import pandas as pd
 from fastapi.testclient import TestClient
 
+import app.api as api_module
 from app.api import app
+from app.config import get_settings
+from app.database import create_tables
+from app.market_data import parse_daily_bars_csv
+from app.paper_execution import propose_paper_order
+from app.strategies import Signal
 
 
 def make_csv() -> bytes:
@@ -71,3 +77,49 @@ def test_pse_csv_backtest_endpoint_returns_a_saved_paper_run() -> None:
     assert response.status_code == 200
     assert response.json()["symbol"] == "TEST"
     assert response.json()["run_id"] > 0
+
+
+def test_yahoo_backtest_endpoint_records_quote_currency(monkeypatch) -> None:
+    monkeypatch.setattr(
+        api_module,
+        "fetch_daily_bars",
+        lambda symbol, period: parse_daily_bars_csv(make_csv()),
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/backtests/AAPL/combined?currency=USD")
+
+    assert response.status_code == 200
+    assert response.json()["currency"] == "USD"
+    assert response.json()["fee_schedule"] == "GENERIC"
+
+
+def test_paper_approval_and_close_endpoints_only_change_simulated_order_state() -> None:
+    create_tables()
+    order, _ = propose_paper_order(
+        Signal(
+            symbol="APITEST",
+            strategy="combined",
+            action="BUY",
+            timestamp="2026-12-01T10:09:00+08:00",
+            price=100.0,
+            stop_loss=95.0,
+            take_profit=110.0,
+            risk_reward=2.0,
+            reasons=("Test signal.",),
+        ),
+        1,
+        get_settings(),
+    )
+
+    with TestClient(app) as client:
+        approved = client.post(f"/paper/orders/{order.id}/approve")
+        closed = client.post(f"/paper/orders/{order.id}/close", json={"exit_price": 105})
+        account = client.get("/paper/account")
+
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "PAPER_OPEN"
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "PAPER_CLOSED"
+    assert account.status_code == 200
+    assert account.json()["mode"] == "paper"

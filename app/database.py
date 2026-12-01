@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, Integer, String, Text, create_engine
+from sqlalchemy import DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from app.config import get_settings
@@ -28,6 +28,33 @@ class BacktestRun(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )
     result_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class PaperOrder(Base):
+    __tablename__ = "paper_orders"
+    __table_args__ = (
+        UniqueConstraint(
+            "symbol", "strategy", "signal_timestamp", name="uq_paper_order_signal"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    strategy: Mapped[str] = mapped_column(String(32), nullable=False)
+    signal_timestamp: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False)
+    entry_price: Mapped[float] = mapped_column(Float, nullable=False)
+    stop_loss: Mapped[float] = mapped_column(Float, nullable=False)
+    take_profit: Mapped[float] = mapped_column(Float, nullable=False)
+    entry_fee: Mapped[float] = mapped_column(Float, nullable=False)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    exit_fee: Mapped[float | None] = mapped_column(Float, nullable=True)
+    realized_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 settings = get_settings()
@@ -67,5 +94,16 @@ def recent_backtests(limit: int = 20) -> list[BacktestRun]:
         return list(
             session.query(BacktestRun)
             .order_by(BacktestRun.created_at.desc(), BacktestRun.id.desc())
+            .limit(limit)
+        )
+
+
+def recent_paper_orders(limit: int = 100) -> list[PaperOrder]:
+    if not 1 <= limit <= 500:
+        raise ValueError("Paper order history limit must be between 1 and 500.")
+    with Session(engine) as session:
+        return list(
+            session.query(PaperOrder)
+            .order_by(PaperOrder.created_at.desc(), PaperOrder.id.desc())
             .limit(limit)
         )

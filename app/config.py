@@ -16,6 +16,7 @@ class Settings:
     risk_per_trade: float = 0.01
     daily_loss_limit: float = 0.02
     max_open_positions: int = 2
+    fee_schedule: str = "COL_FINANCIAL"
     fee_rate: float = 0.001
     slippage_rate: float = 0.0005
     database_url: str = "sqlite:///./trading_agent.db"
@@ -35,6 +36,8 @@ class Settings:
             raise ValueError("DAILY_LOSS_LIMIT must be greater than zero and at most 2%.")
         if not 1 <= self.max_open_positions <= 2:
             raise ValueError("MAX_OPEN_POSITIONS must be between 1 and 2.")
+        if self.fee_schedule not in {"COL_FINANCIAL", "GENERIC"}:
+            raise ValueError("PAPER_FEE_SCHEDULE must be COL_FINANCIAL or GENERIC.")
         if not 0 <= self.fee_rate < 1:
             raise ValueError("PAPER_FEE_RATE must be between zero and one.")
         if not 0 <= self.slippage_rate < 1:
@@ -51,6 +54,7 @@ def get_settings() -> Settings:
         risk_per_trade=float(os.getenv("RISK_PER_TRADE", "0.01")),
         daily_loss_limit=float(os.getenv("DAILY_LOSS_LIMIT", "0.02")),
         max_open_positions=int(os.getenv("MAX_OPEN_POSITIONS", "2")),
+        fee_schedule=os.getenv("PAPER_FEE_SCHEDULE", "COL_FINANCIAL").strip().upper(),
         fee_rate=float(os.getenv("PAPER_FEE_RATE", "0.001")),
         slippage_rate=float(os.getenv("PAPER_SLIPPAGE_RATE", "0.0005")),
         database_url=os.getenv("DATABASE_URL", "sqlite:///./trading_agent.db"),

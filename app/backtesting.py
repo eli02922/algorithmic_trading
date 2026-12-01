@@ -6,6 +6,7 @@ from typing import Any
 import pandas as pd
 
 from app.config import Settings
+from app.fees import transaction_fee
 from app.risk_management import daily_loss_limit_reached, position_size
 from app.strategies import STRATEGIES, strategy_events
 
@@ -16,6 +17,8 @@ ATR_STOP_MULTIPLE = 1.5
 class BacktestResult:
     symbol: str
     strategy: str
+    fee_schedule: str
+    currency: str
     starting_capital: float
     ending_equity: float
     total_return_pct: float
@@ -74,7 +77,7 @@ def backtest(
             )
             if exit_price is not None:
                 qty = float(position["quantity"])
-                exit_fee = qty * exit_price * settings.fee_rate
+                exit_fee = transaction_fee(qty * exit_price, "SELL", settings)
                 cash += qty * exit_price - exit_fee
                 total_fees += exit_fee
                 net_pnl = float(position["entry_net_cost"]) * -1 + qty * exit_price - exit_fee
@@ -118,12 +121,14 @@ def backtest(
             stop_loss=stop_loss,
             risk_per_trade=settings.risk_per_trade,
             fee_rate=settings.fee_rate,
+            entry_fee_calculator=lambda notional: transaction_fee(notional, "BUY", settings),
+            exit_fee_calculator=lambda notional: transaction_fee(notional, "SELL", settings),
         )
         if quantity <= 0:
             continue
 
         entry_notional = quantity * entry_price
-        entry_fee = entry_notional * settings.fee_rate
+        entry_fee = transaction_fee(entry_notional, "BUY", settings)
         cash -= entry_notional + entry_fee
         total_fees += entry_fee
         position = {
@@ -137,7 +142,7 @@ def backtest(
         }
         exit_price, exit_reason = _exit_fill(position, bar, previous, settings, event_column)
         if exit_price is not None:
-            exit_fee = quantity * exit_price * settings.fee_rate
+            exit_fee = transaction_fee(quantity * exit_price, "SELL", settings)
             cash += quantity * exit_price - exit_fee
             total_fees += exit_fee
             trades.append(
@@ -163,7 +168,7 @@ def backtest(
         last_bar = data.iloc[-1]
         exit_price = float(last_bar["close"]) * (1 - settings.slippage_rate)
         quantity = float(position["quantity"])
-        exit_fee = quantity * exit_price * settings.fee_rate
+        exit_fee = transaction_fee(quantity * exit_price, "SELL", settings)
         cash += quantity * exit_price - exit_fee
         total_fees += exit_fee
         net_pnl = -float(position["entry_net_cost"]) + quantity * exit_price - exit_fee
@@ -193,6 +198,8 @@ def backtest(
     return BacktestResult(
         symbol=symbol,
         strategy=strategy,
+        fee_schedule=settings.fee_schedule,
+        currency=settings.currency,
         starting_capital=settings.starting_capital,
         ending_equity=ending_equity,
         total_return_pct=(ending_equity / settings.starting_capital - 1) * 100,

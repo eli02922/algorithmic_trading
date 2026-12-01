@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,8 @@ def position_size(
     stop_loss: float,
     risk_per_trade: float = 0.01,
     fee_rate: float = 0.0,
+    entry_fee_calculator: Callable[[float], float] | None = None,
+    exit_fee_calculator: Callable[[float], float] | None = None,
 ) -> float:
     values = (equity, available_cash, entry_price, stop_loss, risk_per_trade, fee_rate)
     if any(value < 0 for value in values):
@@ -39,9 +42,34 @@ def position_size(
         raise ValueError("Fee rate must be less than 100%.")
 
     risk_budget = equity * risk_per_trade
-    quantity_by_risk = risk_budget / (entry_price - stop_loss)
-    quantity_by_cash = available_cash / (entry_price * (1 + fee_rate))
-    return max(0.0, min(quantity_by_risk, quantity_by_cash))
+    if entry_fee_calculator is None and exit_fee_calculator is None:
+        quantity_by_risk = risk_budget / (entry_price - stop_loss)
+        quantity_by_cash = available_cash / (entry_price * (1 + fee_rate))
+        return max(0.0, min(quantity_by_risk, quantity_by_cash))
+    if entry_fee_calculator is None or exit_fee_calculator is None:
+        raise ValueError("Both entry and exit fee calculators must be provided.")
+
+    low = 0.0
+    high = min(
+        risk_budget / (entry_price - stop_loss),
+        available_cash / entry_price,
+    )
+    for _ in range(64):
+        quantity = (low + high) / 2
+        entry_notional = quantity * entry_price
+        exit_notional = quantity * stop_loss
+        within_risk = (
+            quantity * (entry_price - stop_loss)
+            + entry_fee_calculator(entry_notional)
+            + exit_fee_calculator(exit_notional)
+            <= risk_budget
+        )
+        within_cash = entry_notional + entry_fee_calculator(entry_notional) <= available_cash
+        if within_risk and within_cash:
+            low = quantity
+        else:
+            high = quantity
+    return low
 
 
 def daily_loss_limit_reached(day_start_equity: float, current_equity: float, limit: float) -> bool:

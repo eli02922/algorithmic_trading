@@ -1,24 +1,40 @@
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field
 from pandas import DataFrame
 
 from app.backtesting import backtest
 from app.config import get_settings
-from app.database import create_tables, recent_backtests, save_backtest
+from app.database import create_tables, recent_backtests, recent_paper_orders, save_backtest
 from app.market_data import (
     MAX_CSV_BYTES,
     MarketDataError,
     fetch_daily_bars,
     parse_daily_bars_csv,
 )
+from app.paper_execution import (
+    PaperOrderNotFoundError,
+    PaperOrderStateError,
+    paper_account_summary,
+    propose_paper_order,
+    serialize_paper_order,
+    transition_paper_order,
+)
 from app.strategies import latest_signal
 
 StrategyName = Literal["ema_crossover", "rsi", "macd", "combined"]
 HistoryPeriod = Literal["6mo", "1y", "2y", "5y", "10y"]
+QuoteCurrency = Literal["USD", "PHP", "CAD", "EUR", "GBP", "AUD", "JPY", "HKD"]
+
+
+class PaperExitRequest(BaseModel):
+    exit_price: float = Field(gt=0)
 
 
 @asynccontextmanager
@@ -50,7 +66,10 @@ def config() -> dict[str, object]:
         "risk_per_trade": settings.risk_per_trade,
         "daily_loss_limit": settings.daily_loss_limit,
         "max_open_positions": settings.max_open_positions,
-        "fee_rate_assumption": settings.fee_rate,
+        "fee_schedule": settings.fee_schedule,
+        "generic_fee_rate_assumption": (
+            settings.fee_rate if settings.fee_schedule == "GENERIC" else None
+        ),
         "slippage_rate_assumption": settings.slippage_rate,
     }
 
@@ -75,10 +94,17 @@ def run_backtest(
     symbol: str,
     strategy: str,
     period: HistoryPeriod = Query(default="2y"),
+    currency: QuoteCurrency = Query(default="USD"),
 ) -> dict[str, object]:
     try:
         bars = fetch_daily_bars(symbol, period)
-        result = backtest(bars, symbol.upper(), strategy)
+        yahoo_settings = replace(
+            get_settings(),
+            market="OTHER",
+            currency=currency,
+            fee_schedule="GENERIC",
+        )
+        result = backtest(bars, symbol.upper(), strategy, yahoo_settings)
     except MarketDataError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except ValueError as error:
@@ -123,12 +149,74 @@ async def backtest_from_csv(
 ) -> dict[str, object]:
     bars = await _uploaded_daily_bars(file)
     try:
-        result = backtest(bars, symbol.upper(), strategy)
+        result = backtest(bars, symbol.upper(), strategy, get_settings())
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     response = result.to_dict()
     response["run_id"] = save_backtest(response)
     return response
+
+
+@app.post("/csv/{symbol}/paper-orders/{strategy}")
+async def propose_csv_paper_order(
+    symbol: str,
+    strategy: StrategyName,
+    quantity: float = Query(gt=0),
+    file: UploadFile = File(..., description="Daily OHLCV CSV with the documented column names."),
+) -> dict[str, object]:
+    bars = await _uploaded_daily_bars(file)
+    try:
+        signal = latest_signal(bars, symbol.upper(), strategy)
+        order, duplicate = propose_paper_order(signal, quantity, get_settings())
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    response = serialize_paper_order(order)
+    response["duplicate_signal"] = duplicate
+    return response
+
+
+@app.get("/paper/orders")
+def paper_order_history(limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, object]]:
+    return [serialize_paper_order(order) for order in recent_paper_orders(limit)]
+
+
+@app.get("/paper/account")
+def paper_account() -> dict[str, object]:
+    return paper_account_summary(get_settings())
+
+
+@app.post("/paper/orders/{order_id}/approve")
+def approve_paper_order(order_id: int) -> dict[str, object]:
+    return _transition_response(order_id, "approve")
+
+
+@app.post("/paper/orders/{order_id}/reject")
+def reject_paper_order(order_id: int) -> dict[str, object]:
+    return _transition_response(order_id, "reject")
+
+
+@app.post("/paper/orders/{order_id}/cancel")
+def cancel_paper_order(order_id: int) -> dict[str, object]:
+    return _transition_response(order_id, "cancel")
+
+
+@app.post("/paper/orders/{order_id}/close")
+def close_paper_order(order_id: int, request: PaperExitRequest) -> dict[str, object]:
+    return _transition_response(order_id, "close", request.exit_price)
+
+
+def _transition_response(
+    order_id: int, action: Literal["approve", "reject", "cancel", "close"], exit_price: float | None = None
+) -> dict[str, object]:
+    try:
+        order = transition_paper_order(order_id, action, get_settings(), exit_price)
+    except PaperOrderNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except PaperOrderStateError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return serialize_paper_order(order)
 
 
 @app.get("/backtests")
@@ -138,6 +226,8 @@ def backtest_history(limit: int = Query(default=20, ge=1, le=100)) -> list[dict[
             "id": run.id,
             "symbol": run.symbol,
             "strategy": run.strategy,
+            "fee_schedule": json.loads(run.result_json).get("fee_schedule"),
+            "currency": json.loads(run.result_json).get("currency"),
             "starting_capital": run.starting_capital,
             "ending_equity": run.ending_equity,
             "total_return_pct": run.total_return_pct,

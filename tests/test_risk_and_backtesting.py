@@ -4,6 +4,7 @@ import pytest
 
 from app.backtesting import backtest
 from app.config import Settings
+from app.fees import transaction_fee
 from app.risk_management import daily_loss_limit_reached, position_size
 from app.backtesting import _exit_fill
 
@@ -37,17 +38,47 @@ def test_position_size_respects_risk_budget_and_cash_without_leverage() -> None:
     assert qty * (100 - 90) <= 100
 
 
+def test_position_size_includes_scheduled_entry_and_stop_exit_fees() -> None:
+    settings = Settings(fee_schedule="COL_FINANCIAL")
+    entry_fee = lambda notional: transaction_fee(notional, "BUY", settings)
+    exit_fee = lambda notional: transaction_fee(notional, "SELL", settings)
+    qty = position_size(
+        equity=10_000,
+        available_cash=1_000,
+        entry_price=100,
+        stop_loss=90,
+        risk_per_trade=0.01,
+        entry_fee_calculator=entry_fee,
+        exit_fee_calculator=exit_fee,
+    )
+
+    assert qty * 100 + entry_fee(qty * 100) <= 1_000
+    assert (
+        qty * 10 + entry_fee(qty * 100) + exit_fee(qty * 90)
+        <= 100
+    )
+
+
 def test_daily_loss_limit_stops_new_entries_at_configured_threshold() -> None:
     assert daily_loss_limit_reached(10_000, 9_800, 0.02)
     assert not daily_loss_limit_reached(10_000, 9_801, 0.02)
 
 
 def test_backtest_is_paper_only_and_reports_costs_and_metrics() -> None:
-    settings = Settings(starting_capital=10_000, fee_rate=0.001, slippage_rate=0.0005)
+    settings = Settings(
+        market="OTHER",
+        currency="USD",
+        starting_capital=10_000,
+        fee_schedule="GENERIC",
+        fee_rate=0.001,
+        slippage_rate=0.0005,
+    )
     result = backtest(make_bars(), "TEST", "combined", settings)
 
     assert result.symbol == "TEST"
     assert result.strategy == "combined"
+    assert result.fee_schedule == "GENERIC"
+    assert result.currency == "USD"
     assert result.starting_capital == 10_000
     assert result.total_fees >= 0
     assert result.max_drawdown_pct >= 0
